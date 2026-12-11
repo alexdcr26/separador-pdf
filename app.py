@@ -3,19 +3,18 @@ import os
 import shutil
 import zipfile
 import re
-import time
 import pandas as pd
 from pypdf import PdfReader, PdfWriter
 import pdf2image
 import pytesseract
 
 # --- DADOS DE CONTROLE DE VERSÃO E ATUALIZAÇÃO ---
-VERSAO_SISTEMA = "v2.4"
-ULTIMA_ATUALIZACAO = "11/12/2026 às 15:30"
+VERSAO_SISTEMA = "v2.5"
+ULTIMA_ATUALIZACAO = "11/12/2026 às 15:36"
 NOVIDADES_ATUALIZACAO = [
+    "⚡ Finalização direta: carregamento rápido da pasta para download.",
     "📸 Reconhecimento automático de folhas com fotos/anexos após a OS.",
     "🔄 Auto-rotação inteligente: páginas na horizontal viram retrato (vertical).",
-    "🛡️ Blindagem tripla anti-mesclagem de ordens diferentes.",
     "📊 Tabela de auditoria com contagem de páginas e fotos por OS."
 ]
 
@@ -240,7 +239,6 @@ with col_update:
     """, unsafe_allow_html=True)
 
 st.write("")
-espaco_meme = st.empty()
 
 # --- UPLOAD ---
 arquivo_carregado = st.file_uploader("📂 Arraste o arquivo PDF único aqui:", type=["pdf"])
@@ -373,35 +371,28 @@ if arquivo_carregado is not None:
         if current_writer and current_os_number:
             salvar_ordem_no_disco(current_os_number, current_writer, current_page_count, current_photo_count)
 
-        status_text.text("📦 Compactando documentos individuais...")
-        with zipfile.ZipFile(ZIP_PATH, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for root, _, arquivos in os.walk(OUTPUT_DIR):
-                for arquivo in arquivos:
-                    if arquivo.endswith('.pdf'):
-                        zipf.write(os.path.join(root, arquivo), arcname=arquivo)
-
         status_text.empty()
 
-        st.balloons()
-        if os.path.exists("meme.jpg"):
-            with espaco_meme.container():
-                c1, c2, c3 = st.columns([1, 1, 1])
-                with c2:
-                    st.image("meme.jpg", width=340)
-            time.sleep(5)
-            espaco_meme.empty()
+        # Carregamento limpo da pasta ZIP sem meme e sem balões
+        with st.spinner("📂 Carregando pasta para baixar..."):
+            with zipfile.ZipFile(ZIP_PATH, 'w', zipfile.ZIP_DEFLATED) as zipf:
+                for root, _, arquivos in os.walk(OUTPUT_DIR):
+                    for arquivo in arquivos:
+                        if arquivo.endswith('.pdf'):
+                            zipf.write(os.path.join(root, arquivo), arcname=arquivo)
+            with open(ZIP_PATH, "rb") as fp:
+                zip_bytes = fp.read()
 
-        st.success(f"🎯 Escaneamento concluído! Total de {len(lista_ordens)} ordens separadas com sucesso.")
+        st.success(f"🎯 Escaneamento concluído! Pasta pronta com {len(lista_ordens)} ordens separadas.")
 
-        with open(ZIP_PATH, "rb") as fp:
-            st.download_button(
-                label="⬇️ BAIXAR TODAS AS ORDENS EM ZIP",
-                data=fp,
-                file_name="Ordens_Separadas.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
+        st.download_button(
+            label="⬇️ BAIXAR TODAS AS ORDENS EM ZIP",
+            data=zip_bytes,
+            file_name="Ordens_Separadas.zip",
+            mime="application/zip",
+            type="primary",
+            use_container_width=True
+        )
 
         st.divider()
         st.subheader("📋 Auditoria Geral das Ordens Separadas")
