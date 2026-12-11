@@ -59,8 +59,8 @@ def pontuar_texto_os(texto):
 def corrigir_orientacao_e_ler_ocr(img):
     """
     Se a imagem estiver na horizontal (paisagem), detecta automaticamente
-    o ângulo correto (90° ou 270° horário) para colocá-la em pé (retrato)
-    e retorna (texto_ocr, angulo_horario_para_pdf).
+    o ângulo correto (90° ou 270° horário) para colocá-la em pé (retrato).
+    Para páginas de foto pura na horizontal, aplica 90° mantendo o padrão vertical.
     """
     largura, altura = img.size
 
@@ -87,7 +87,7 @@ def corrigir_orientacao_e_ler_ocr(img):
         if pontuar_texto_os(texto) >= 15:
             return texto, angulo_detectado
 
-    # Fallback garantido: testa 90° horário e 270° horário e escolhe o mais legível
+    # Fallback: testa 90° horário e 270° horário e escolhe o mais legível
     img_90 = img.rotate(-90, expand=True)
     texto_90 = pytesseract.image_to_string(img_90, lang='por')
     pts_90 = pontuar_texto_os(texto_90)
@@ -101,12 +101,42 @@ def corrigir_orientacao_e_ler_ocr(img):
     else:
         return texto_270, 270
 
-# --- REGRAS CRITERIOSAS DE OCR ---
-def extrair_numero_os(texto):
+# --- REGRAS DE IDENTIFICAÇÃO DE ANEXO FOTOGRÁFICO E OS ---
+def checar_folha_foto_ou_anexo(texto):
+    """
+    Identifica se a página é uma folha de foto/evidência visual sem cabeçalho de OS.
+    Folhas com foto quase não possuem termos estruturados do formulário SAP.
+    """
+    palavras_formulario = [
+        "ordem", "manuten", "página", "pagina", "solicitante",
+        "equipamento", "planejador", "centro", "material",
+        "executante", "matrícula", "matricula", "relatório", "relatorio"
+    ]
+    t_lower = texto.lower()
+    marcadores = sum(1 for p in palavras_formulario if p in t_lower)
+    palavras_validas = re.findall(r'[A-Za-zÀ-ÿ]{3,}', texto)
+
+    # Sem termos do formulário SAP e com pouquíssimo texto real -> folha de foto/evidência
+    if marcadores == 0 and len(palavras_validas) < 20:
+        return True
+    return False
+
+def extrair_numero_os(texto, eh_folha_foto=False):
     """
     Extrai com alta precisão o número da Ordem Fogás (9 dígitos iniciando com 3).
-    Tolera espaços no meio do número (ex: '311053 788' -> '311053788').
+    Ignora ruídos numéricos caso a folha seja apenas uma foto/evidência.
     """
+    if eh_folha_foto:
+        return None
+
+    # Exige contexto mínimo de formulário SAP para evitar falso positivo em anexos
+    tem_contexto_sap = bool(re.search(
+        r'(?:ordem|manuten|fog[áa]s|centro|solicitante|equipamento|planejador|p[áa]g)',
+        texto, re.IGNORECASE
+    ))
+    if not tem_contexto_sap:
+        return None
+
     candidatos = re.findall(r'\b(3\d{2}[\s.-]*\d{3}[\s.-]*\d{3})\b', texto)
     for c in candidatos:
         limpo = re.sub(r'\D', '', c)
@@ -127,15 +157,15 @@ def extrair_numero_os(texto):
         
     return None
 
-def checar_inicio_ordem(texto):
+def checar_inicio_ordem(texto, eh_folha_foto=False):
     """
-    Detecta se é o início de uma nova ordem de 3 formas:
-    1. Lê explicitamente 'Página 1' no cabeçalho.
-    2. Encontra o campo 'Solicitante:' (exclusivo da pág 1).
-    3. Encontra o campo 'Descrição da Ordem' (exclusivo da pág 1).
+    Detecta se é o início de uma nova ordem (Página 1).
+    Nunca dispara corte se a folha for identificada como anexo fotográfico.
     """
+    if eh_folha_foto:
+        return False
+
     cabecalho = texto[:1200]
-    
     tem_pag_1 = bool(re.search(r'p[áa]g(?:ina)?\.?\s*1\b', cabecalho, re.IGNORECASE))
     tem_solicitante = bool(re.search(r'solicitante\s*:', texto, re.IGNORECASE))
     tem_desc_ordem = bool(re.search(r'descri[çc][ãa]o\s+da\s+ordem', texto, re.IGNORECASE))
@@ -144,7 +174,7 @@ def checar_inicio_ordem(texto):
 
 # --- CABEÇALHO ---
 st.markdown('<div class="main-banner">🔥 Bora Randy, tem que escanear todas as ordens!</div>', unsafe_allow_html=True)
-st.markdown('<div class="sub-banner">Motor de separação inteligente com auto-rotação para retrato, auditoria de páginas e validação anti-mesclagem de OS.</div>', unsafe_allow_html=True)
+st.markdown('<div class="sub-banner">Motor inteligente com suporte a anexos fotográficos, auto-rotação para retrato e auditoria completa.</div>', unsafe_allow_html=True)
 
 espaco_meme = st.empty()
 
@@ -171,10 +201,11 @@ if arquivo_carregado is not None:
 
         # Controles visuais
         st.markdown("### ⚙️ Monitor em Tempo Real")
-        col_m1, col_m2, col_m3 = st.columns(3)
+        col_m1, col_m2, col_m3, col_m4 = st.columns(4)
         met_pag = col_m1.metric("Páginas Processadas", f"0 / {total_pages}")
         met_os = col_m2.metric("Ordens Extraídas", "0")
-        met_rot = col_m3.metric("Páginas Corrigidas (Retrato)", "0")
+        met_foto = col_m3.metric("Folhas com Foto Anexadas", "0")
+        met_rot = col_m4.metric("Corrigidas (Retrato)", "0")
         
         progress_bar = st.progress(0)
         status_text = st.empty()
@@ -183,8 +214,37 @@ if arquivo_carregado is not None:
         current_os_number = None
         current_writer = None
         current_page_count = 0
+        current_photo_count = 0
+        total_fotos_anexadas = 0
         paginas_rotacionadas = 0
         lista_ordens = []
+        contagem_nomes = {}
+
+        def salvar_ordem_no_disco(os_num, writer_obj, qtd_pag, qtd_fotos):
+            if os_num in contagem_nomes:
+                contagem_nomes[os_num] += 1
+                nome_final = f"{os_num}_parte{contagem_nomes[os_num]}"
+            else:
+                contagem_nomes[os_num] = 1
+                nome_final = os_num
+
+            caminho_saida = os.path.join(OUTPUT_DIR, f"{nome_final}.pdf")
+            with open(caminho_saida, "wb") as f_out:
+                writer_obj.write(f_out)
+
+            if qtd_pag == 1:
+                tipo_str = "Página Única"
+            elif qtd_fotos > 0:
+                tipo_str = f"Com Foto Anexo ({qtd_fotos} foto{'s' if qtd_fotos > 1 else ''})"
+            else:
+                tipo_str = "Múltiplas Páginas"
+
+            lista_ordens.append({
+                "Ordem de Serviço (OS)": nome_final,
+                "Total de Páginas": qtd_pag,
+                "Páginas de Foto": qtd_fotos,
+                "Classificação": tipo_str
+            })
 
         # --- LOOP OCR ---
         for page_num in range(total_pages):
@@ -202,34 +262,32 @@ if arquivo_carregado is not None:
             else:
                 texto_ocr, angulo_correcao = "", 0
 
-            os_detectada = extrair_numero_os(texto_ocr)
-            inicio_confirmado = checar_inicio_ordem(texto_ocr)
+            eh_folha_foto = checar_folha_foto_ou_anexo(texto_ocr)
+            os_detectada = extrair_numero_os(texto_ocr, eh_folha_foto)
+            inicio_confirmado = checar_inicio_ordem(texto_ocr, eh_folha_foto)
 
-            # Corta o documento se encontrar uma nova Página 1 (ou layout de pág 1)
-            # ou se o número da OS mudar.
-            nova_ordem_iniciou = (
-                (os_detectada and os_detectada != current_os_number) or 
-                (inicio_confirmado and current_writer is not None)
-            )
+            # Se for folha de foto e já houver uma OS aberta, ela é anexada diretamente à OS atual
+            if eh_folha_foto and current_writer is not None:
+                nova_ordem_iniciou = False
+            else:
+                nova_ordem_iniciou = (
+                    (os_detectada and os_detectada != current_os_number) or 
+                    (inicio_confirmado and current_writer is not None)
+                )
 
             if nova_ordem_iniciou:
                 if current_writer and current_os_number:
-                    caminho_saida = os.path.join(OUTPUT_DIR, f"{current_os_number}.pdf")
-                    with open(caminho_saida, "wb") as f_out:
-                        current_writer.write(f_out)
-                    lista_ordens.append({
-                        "Ordem de Serviço (OS)": current_os_number,
-                        "Total de Páginas": current_page_count,
-                        "Tipo de Ordem": "Página Única" if current_page_count == 1 else "Múltiplas Páginas"
-                    })
+                    salvar_ordem_no_disco(current_os_number, current_writer, current_page_count, current_photo_count)
                 current_writer = None
                 current_os_number = None
                 current_page_count = 0
+                current_photo_count = 0
 
             if current_writer is None:
                 current_os_number = os_detectada if os_detectada else f"OS_DESCONHECIDA_{page_num + 1}"
                 current_writer = PdfWriter()
                 current_page_count = 0
+                current_photo_count = 0
 
             # Ajusta a página do PDF para modo retrato (vertical) se estava na horizontal
             pagina_pdf = reader.pages[page_num]
@@ -240,22 +298,20 @@ if arquivo_carregado is not None:
             current_writer.add_page(pagina_pdf)
             current_page_count += 1
 
+            if eh_folha_foto:
+                current_photo_count += 1
+                total_fotos_anexadas += 1
+
             # Atualização dos mostradores em tela
             progress_bar.progress((page_num + 1) / total_pages)
             met_pag.metric("Páginas Processadas", f"{page_num + 1} / {total_pages}")
             met_os.metric("Ordens Extraídas", str(len(lista_ordens) + (1 if current_writer else 0)))
-            met_rot.metric("Páginas Corrigidas (Retrato)", str(paginas_rotacionadas))
+            met_foto.metric("Folhas com Foto Anexadas", str(total_fotos_anexadas))
+            met_rot.metric("Corrigidas (Retrato)", str(paginas_rotacionadas))
 
         # Salva a última ordem pendente
         if current_writer and current_os_number:
-            caminho_saida = os.path.join(OUTPUT_DIR, f"{current_os_number}.pdf")
-            with open(caminho_saida, "wb") as f_out:
-                current_writer.write(f_out)
-            lista_ordens.append({
-                "Ordem de Serviço (OS)": current_os_number,
-                "Total de Páginas": current_page_count,
-                "Tipo de Ordem": "Página Única" if current_page_count == 1 else "Múltiplas Páginas"
-            })
+            salvar_ordem_no_disco(current_os_number, current_writer, current_page_count, current_photo_count)
 
         # Compactação final
         status_text.text("📦 Compactando documentos individuais...")
@@ -299,11 +355,13 @@ if arquivo_carregado is not None:
             total_os = len(df)
             unicas = len(df[df["Total de Páginas"] == 1])
             multiplas = len(df[df["Total de Páginas"] > 1])
+            com_fotos = len(df[df["Páginas de Foto"] > 0])
 
-            c_tot, c_uni, c_mul = st.columns(3)
+            c_tot, c_uni, c_mul, c_fot = st.columns(4)
             c_tot.metric("Total de Ordens", total_os)
             c_uni.metric("Ordens com 1 Página", unicas)
-            c_mul.metric("Ordens com Mais de 1 Página", multiplas)
+            c_mul.metric("Ordens com +1 Página", multiplas)
+            c_fot.metric("Ordens com Fotos", com_fotos)
 
             st.dataframe(
                 df,
