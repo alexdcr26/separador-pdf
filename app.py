@@ -9,6 +9,16 @@ from pypdf import PdfReader, PdfWriter
 import pdf2image
 import pytesseract
 
+# --- DADOS DE CONTROLE DE VERSÃO E ATUALIZAÇÃO ---
+VERSAO_SISTEMA = "v2.4"
+ULTIMA_ATUALIZACAO = "11/12/2026 às 15:30"
+NOVIDADES_ATUALIZACAO = [
+    "📸 Reconhecimento automático de folhas com fotos/anexos após a OS.",
+    "🔄 Auto-rotação inteligente: páginas na horizontal viram retrato (vertical).",
+    "🛡️ Blindagem tripla anti-mesclagem de ordens diferentes.",
+    "📊 Tabela de auditoria com contagem de páginas e fotos por OS."
+]
+
 # --- CONFIGURAÇÃO DA PÁGINA ---
 st.set_page_config(
     page_title="Nexus OS | OCR Avançado Fogás", 
@@ -25,8 +35,13 @@ st.markdown("""
         50% { text-shadow: 0 0 20px #00e676, 0 0 35px #00e676; }
         100% { text-shadow: 0 0 5px #00e676, 0 0 10px #00e676; }
     }
+    @keyframes pulseDot {
+        0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(0, 230, 118, 0.7); }
+        70% { transform: scale(1); box-shadow: 0 0 0 8px rgba(0, 230, 118, 0); }
+        100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(0, 230, 118, 0); }
+    }
     .main-banner {
-        font-size: 2.2rem;
+        font-size: 2.1rem;
         font-weight: 900;
         color: #00e676;
         text-transform: uppercase;
@@ -35,10 +50,49 @@ st.markdown("""
         margin-bottom: 0.3rem;
     }
     .sub-banner {
-        font-size: 1.1rem;
+        font-size: 1.05rem;
         color: #90caf9;
         font-weight: 500;
-        margin-bottom: 1.5rem;
+        margin-bottom: 1rem;
+    }
+    .update-card {
+        background: linear-gradient(145deg, #161b22, #1e2631);
+        border: 1px solid #00e676;
+        border-left: 4px solid #00e676;
+        border-radius: 10px;
+        padding: 12px 15px;
+        box-shadow: 0 4px 15px rgba(0, 230, 118, 0.12);
+        font-size: 0.85rem;
+        color: #e6edf3;
+    }
+    .update-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-weight: 700;
+        color: #00e676;
+        margin-bottom: 6px;
+        font-size: 0.9rem;
+    }
+    .status-dot {
+        height: 9px;
+        width: 9px;
+        background-color: #00e676;
+        border-radius: 50%;
+        display: inline-block;
+        margin-right: 6px;
+        animation: pulseDot 2s infinite;
+    }
+    .update-date {
+        color: #90caf9;
+        font-size: 0.78rem;
+        margin-bottom: 8px;
+    }
+    .update-list {
+        margin: 0;
+        padding-left: 16px;
+        color: #c9d1d9;
+        line-height: 1.45;
     }
     [data-testid="stSidebar"] { display: none; }
     </style>
@@ -60,16 +114,13 @@ def corrigir_orientacao_e_ler_ocr(img):
     """
     Se a imagem estiver na horizontal (paisagem), detecta automaticamente
     o ângulo correto (90° ou 270° horário) para colocá-la em pé (retrato).
-    Para páginas de foto pura na horizontal, aplica 90° mantendo o padrão vertical.
     """
     largura, altura = img.size
 
-    # Se já está em pé (retrato), faz o OCR direto
     if altura >= largura:
         texto = pytesseract.image_to_string(img, lang='por')
         return texto, 0
 
-    # Se está deitada (horizontal), tenta descobrir o ângulo via OSD do Tesseract
     angulo_detectado = None
     try:
         osd = pytesseract.image_to_osd(img)
@@ -87,7 +138,6 @@ def corrigir_orientacao_e_ler_ocr(img):
         if pontuar_texto_os(texto) >= 15:
             return texto, angulo_detectado
 
-    # Fallback: testa 90° horário e 270° horário e escolhe o mais legível
     img_90 = img.rotate(-90, expand=True)
     texto_90 = pytesseract.image_to_string(img_90, lang='por')
     pts_90 = pontuar_texto_os(texto_90)
@@ -105,7 +155,6 @@ def corrigir_orientacao_e_ler_ocr(img):
 def checar_folha_foto_ou_anexo(texto):
     """
     Identifica se a página é uma folha de foto/evidência visual sem cabeçalho de OS.
-    Folhas com foto quase não possuem termos estruturados do formulário SAP.
     """
     palavras_formulario = [
         "ordem", "manuten", "página", "pagina", "solicitante",
@@ -116,7 +165,6 @@ def checar_folha_foto_ou_anexo(texto):
     marcadores = sum(1 for p in palavras_formulario if p in t_lower)
     palavras_validas = re.findall(r'[A-Za-zÀ-ÿ]{3,}', texto)
 
-    # Sem termos do formulário SAP e com pouquíssimo texto real -> folha de foto/evidência
     if marcadores == 0 and len(palavras_validas) < 20:
         return True
     return False
@@ -124,12 +172,10 @@ def checar_folha_foto_ou_anexo(texto):
 def extrair_numero_os(texto, eh_folha_foto=False):
     """
     Extrai com alta precisão o número da Ordem Fogás (9 dígitos iniciando com 3).
-    Ignora ruídos numéricos caso a folha seja apenas uma foto/evidência.
     """
     if eh_folha_foto:
         return None
 
-    # Exige contexto mínimo de formulário SAP para evitar falso positivo em anexos
     tem_contexto_sap = bool(re.search(
         r'(?:ordem|manuten|fog[áa]s|centro|solicitante|equipamento|planejador|p[áa]g)',
         texto, re.IGNORECASE
@@ -160,7 +206,6 @@ def extrair_numero_os(texto, eh_folha_foto=False):
 def checar_inicio_ordem(texto, eh_folha_foto=False):
     """
     Detecta se é o início de uma nova ordem (Página 1).
-    Nunca dispara corte se a folha for identificada como anexo fotográfico.
     """
     if eh_folha_foto:
         return False
@@ -172,10 +217,29 @@ def checar_inicio_ordem(texto, eh_folha_foto=False):
     
     return tem_pag_1 or tem_solicitante or tem_desc_ordem
 
-# --- CABEÇALHO ---
-st.markdown('<div class="main-banner">🔥 Bora Randy, tem que escanear todas as ordens!</div>', unsafe_allow_html=True)
-st.markdown('<div class="sub-banner">Motor inteligente com suporte a anexos fotográficos, auto-rotação para retrato e auditoria completa.</div>', unsafe_allow_html=True)
+# --- CABEÇALHO COM PAINEL DE ATUALIZAÇÃO NO CANTO DIREITO ---
+col_titulo, col_update = st.columns([2.2, 1.1], gap="large")
 
+with col_titulo:
+    st.markdown('<div class="main-banner">🔥 Bora Randy, tem que escanear todas as ordens!</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub-banner">Motor inteligente com suporte a anexos fotográficos, auto-rotação para retrato e auditoria completa.</div>', unsafe_allow_html=True)
+
+with col_update:
+    itens_html = "".join([f"<li>{item}</li>" for item in NOVIDADES_ATUALIZACAO])
+    st.markdown(f"""
+        <div class="update-card">
+            <div class="update-header">
+                <span><span class="status-dot"></span>SISTEMA ATUALIZADO</span>
+                <span>{VERSAO_SISTEMA}</span>
+            </div>
+            <div class="update-date">🕒 Última atualização: <b>{ULTIMA_ATUALIZACAO}</b></div>
+            <ul class="update-list">
+                {itens_html}
+            </ul>
+        </div>
+    """, unsafe_allow_html=True)
+
+st.write("")
 espaco_meme = st.empty()
 
 # --- UPLOAD ---
@@ -266,7 +330,6 @@ if arquivo_carregado is not None:
             os_detectada = extrair_numero_os(texto_ocr, eh_folha_foto)
             inicio_confirmado = checar_inicio_ordem(texto_ocr, eh_folha_foto)
 
-            # Se for folha de foto e já houver uma OS aberta, ela é anexada diretamente à OS atual
             if eh_folha_foto and current_writer is not None:
                 nova_ordem_iniciou = False
             else:
@@ -289,7 +352,6 @@ if arquivo_carregado is not None:
                 current_page_count = 0
                 current_photo_count = 0
 
-            # Ajusta a página do PDF para modo retrato (vertical) se estava na horizontal
             pagina_pdf = reader.pages[page_num]
             if angulo_correcao != 0:
                 pagina_pdf.rotate(angulo_correcao)
@@ -302,18 +364,15 @@ if arquivo_carregado is not None:
                 current_photo_count += 1
                 total_fotos_anexadas += 1
 
-            # Atualização dos mostradores em tela
             progress_bar.progress((page_num + 1) / total_pages)
             met_pag.metric("Páginas Processadas", f"{page_num + 1} / {total_pages}")
             met_os.metric("Ordens Extraídas", str(len(lista_ordens) + (1 if current_writer else 0)))
             met_foto.metric("Folhas com Foto Anexadas", str(total_fotos_anexadas))
             met_rot.metric("Corrigidas (Retrato)", str(paginas_rotacionadas))
 
-        # Salva a última ordem pendente
         if current_writer and current_os_number:
             salvar_ordem_no_disco(current_os_number, current_writer, current_page_count, current_photo_count)
 
-        # Compactação final
         status_text.text("📦 Compactando documentos individuais...")
         with zipfile.ZipFile(ZIP_PATH, 'w', zipfile.ZIP_DEFLATED) as zipf:
             for root, _, arquivos in os.walk(OUTPUT_DIR):
@@ -323,7 +382,6 @@ if arquivo_carregado is not None:
 
         status_text.empty()
 
-        # Finalização visual
         st.balloons()
         if os.path.exists("meme.jpg"):
             with espaco_meme.container():
@@ -335,7 +393,6 @@ if arquivo_carregado is not None:
 
         st.success(f"🎯 Escaneamento concluído! Total de {len(lista_ordens)} ordens separadas com sucesso.")
 
-        # Download
         with open(ZIP_PATH, "rb") as fp:
             st.download_button(
                 label="⬇️ BAIXAR TODAS AS ORDENS EM ZIP",
@@ -346,7 +403,6 @@ if arquivo_carregado is not None:
                 use_container_width=True
             )
 
-        # Auditoria Geral
         st.divider()
         st.subheader("📋 Auditoria Geral das Ordens Separadas")
 
